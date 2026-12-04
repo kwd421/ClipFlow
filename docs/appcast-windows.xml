@@ -3,6 +3,16 @@
     <channel>
         <title>ClipFlow</title>
         <item>
+            <title>1.1.12</title>
+            <pubDate>Fri, 04 Dec 2026 02:57:48 +0000</pubDate>
+            <link>https://github.com/kwd421/ClipFlow</link>
+            <sparkle:version>10112</sparkle:version>
+            <sparkle:shortVersionString>1.1.12</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>10.0</sparkle:minimumSystemVersion>
+            <sparkle:releaseNotesLink>https://kwd421.github.io/ClipFlow/ClipFlow-1.1.12.md</sparkle:releaseNotesLink>
+            <enclosure url="https://github.com/kwd421/ClipFlow/releases/download/v1.1.12/ClipFlow-1.1.12.exe" length="88557358" type="application/octet-stream" sparkle:edSignature="EisEfF5fAtLS/AdzEjxTPSK6nqxFtijF8krdA1YV2U0js/io3N39SUtajbn3eXgllEYiGQYE6t4f4dYoyflfDg==" sparkle:installerArguments="/UPDATE"/>
+        </item>
+        <item>
             <title>1.1.11</title>
             <pubDate>Thu, 03 Dec 2026 07:49:49 +0000</pubDate>
             <link>https://github.com/kwd421/ClipFlow</link>
