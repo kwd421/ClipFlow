@@ -435,6 +435,9 @@ class ClipFlowWindow(SettingsMixin, RenderMixin, ActionMixin, PlaylistMixin, Dow
             self.tray_icon = QSystemTrayIcon(create_app_icon(), self)
             self.tray_icon.setToolTip(APP_NAME)
             menu = QMenu(self)
+            # Only the stylesheet's rounded border should show; the native popup frame and shadow darken its corners.
+            menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+            menu.setAttribute(Qt.WA_TranslucentBackground, True)
             menu.aboutToShow.connect(lambda: self._fill_tray_menu(menu))
             self.tray_icon.setContextMenu(menu)
             self.tray_icon.activated.connect(
