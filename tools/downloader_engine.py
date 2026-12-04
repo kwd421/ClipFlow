@@ -8587,7 +8587,9 @@ INSTAGRAM_LOOKUP_LIMITED_MESSAGE = "Instagram user lookup rate-limited"
 # Live DASH segment numbers started at 100 on every broadcast checked, and every
 # segment from the start stays on the CDN while the live runs.
 INSTAGRAM_LIVE_FIRST_SEGMENT = 100
-INSTAGRAM_LIVE_SEGMENT_SECONDS = 2
+# Segment length differs per broadcast (2s on 2026-10-30, ~1s on 2026-12-04), so
+# recording clocks come from the broadcast start time, not a fixed segment length.
+INSTAGRAM_LIVE_WORKERS = 16
 INSTAGRAM_RESERVED_PATHS = {"p", "reel", "reels", "stories", "explore", "tv", "accounts", "direct", "live"}
 INSTAGRAM_LIVE_URL_RE = re.compile(r"^https?://(?:www\.)?instagram\.com/([A-Za-z0-9._]+)/live/(\d+)", re.IGNORECASE)
 
@@ -8818,7 +8820,8 @@ def download_instagram_live(candidate, output_dir, cookie_source="없음", on_ev
     emit_event(on_event, "status", message=f"인스타 라이브 녹화 시작 ({reps[0]})")
     number, edge, idle = INSTAGRAM_LIVE_FIRST_SEGMENT, live_edge(), 0
     downloaded = 0
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    started = safe_int(data.get("published_time")) or time.time()
+    with concurrent.futures.ThreadPoolExecutor(INSTAGRAM_LIVE_WORKERS) as pool:
         while True:
             if number >= edge - 1:
                 # At the live edge: wait for new segments, stop once Instagram says the broadcast is over.
@@ -8835,12 +8838,12 @@ def download_instagram_live(candidate, output_dir, cookie_source="없음", on_ev
                 if idle > 300:
                     break
                 continue
-            batch = list(range(number, min(number + 8, edge - 1)))
+            batch = list(range(number, min(number + INSTAGRAM_LIVE_WORKERS, edge - 1)))
             list(pool.map(fetch_segment, [(rep, n) for n in batch for rep in reps]))
             number = batch[-1] + 1
             downloaded = sum(path.stat().st_size for path in work_dir.glob("*/*.m4v"))
-            recorded = (number - INSTAGRAM_LIVE_FIRST_SEGMENT) * INSTAGRAM_LIVE_SEGMENT_SECONDS
-            live = (edge - INSTAGRAM_LIVE_FIRST_SEGMENT) * INSTAGRAM_LIVE_SEGMENT_SECONDS
+            live = max(time.time() - started, 0)
+            recorded = live * (number - INSTAGRAM_LIVE_FIRST_SEGMENT) / max(edge - INSTAGRAM_LIVE_FIRST_SEGMENT, 1)
             emit_event(
                 on_event, "progress", percent=0, downloaded=downloaded, total=0, is_live=True,
                 live_clock=format_clock(recorded),
