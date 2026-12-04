@@ -737,7 +737,8 @@ class DownloadMixin:
     def _set_row_download_error(self, row, message):
         message = str(message or "")
         if row:
-            self._cleanup_row_partial_files(row)
+            if not getattr(self, "_closing", False):
+                self._cleanup_row_partial_files(row)
             row["download_starting"] = False
             row.pop("download_finishing", None)
             row.pop("active_download_candidate", None)
@@ -990,6 +991,9 @@ class DownloadMixin:
         candidate["filesize_approx"] = 0
         candidate["sort_bytes"] = actual_size
         candidate["size_source"] = "actual"
+        if not engine.safe_int(candidate.get("duration")):
+            # Live recordings have no duration until the file exists.
+            candidate["duration"] = engine.mp4_file_duration(path)
         row["candidate"] = candidate
         row["qualities"] = [candidate]
         row["quality_options"] = build_quality_options([candidate])

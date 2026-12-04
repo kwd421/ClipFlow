@@ -19,7 +19,7 @@ try:
     from tools import clipflow_theme as theme
     from tools.clipflow_updater import _dispatch_to_main_thread
     from tools.clipflow_dialogs import PreferencesDialog, _combo_text
-    from tools.clipflow_widgets import CleanComboBox, CleanSwitch, ComboPopup, OutlinedButton, UpdateAvailableBanner
+    from tools.clipflow_widgets import CleanComboBox, CleanSwitch, ComboPopup, UpdateAvailableBanner
     from tools.clipflow_rows import build_quality_options, row_kind
     from tools.clipflow_theme import (
         APP_NAME, COMPLETED_STATUS, COOKIE_CHOICES, COOKIE_DISPLAY_CHOICES, COOKIE_SOURCE_SETTING,
@@ -33,7 +33,7 @@ except ImportError:
     import clipflow_theme as theme
     from clipflow_updater import _dispatch_to_main_thread
     from clipflow_dialogs import PreferencesDialog, _combo_text
-    from clipflow_widgets import CleanComboBox, CleanSwitch, ComboPopup, OutlinedButton, UpdateAvailableBanner
+    from clipflow_widgets import CleanComboBox, CleanSwitch, ComboPopup, UpdateAvailableBanner
     from clipflow_rows import build_quality_options, row_kind
     from clipflow_theme import (
         APP_NAME, COMPLETED_STATUS, COOKIE_CHOICES, COOKIE_DISPLAY_CHOICES, COOKIE_SOURCE_SETTING,
@@ -49,7 +49,6 @@ PREFERENCE_TOOLTIPS = {
     "코덱": "자동이면 코덱을 제한하지 않고 best 방식으로 고릅니다. 특정 코덱을 고르면 같은 화질 안에서 그 코덱을 우선합니다. 화질이 코덱보다 우선합니다.",
     "HDR": "끔이면 SDR 후보를 우선합니다. 켬이면 HDR 후보도 허용합니다.",
     "병렬": "동시에 받을 다운로드 개수입니다. 기본값은 3입니다.",
-    "라이브": "등록한 YouTube 채널이나 Instagram 계정이 라이브를 시작하면 처음부터 자동으로 녹화합니다. 앱이 켜져 있어야 하며, 앱을 켜면 자동으로 감시를 다시 시작합니다.",
 }
 
 
@@ -311,26 +310,6 @@ class SettingsMixin:
         concurrency_combo.setFixedWidth(88)
         layout.addWidget(concurrency_combo, concurrency_row, 1)
         concurrency_combo.currentIndexChanged.connect(lambda *_args, c=concurrency_combo: self._set_download_concurrency(c.currentText()))
-
-        live_row = 5
-        live_label = QLabel("라이브")
-        live_label.setObjectName("PreferencePopupLabel")
-        live_label.setAlignment(Qt.AlignCenter)
-        live_tooltip = PREFERENCE_TOOLTIPS["라이브"]
-        live_label.setToolTip(live_tooltip)
-        live_button = OutlinedButton("자동 타겟")
-        live_button.setObjectName("SecondaryButton")
-        live_button.setCursor(Qt.PointingHandCursor)
-        live_button.setToolTip(live_tooltip)
-        live_button.setFixedWidth(88)
-        layout.addWidget(live_label, live_row, 0)
-        layout.addWidget(live_button, live_row, 1)
-
-        def open_live_targets():
-            popup.close()
-            self._open_live_targets_dialog()
-
-        live_button.clicked.connect(open_live_targets)
 
         refresh_controls()
         popup.adjustSize()

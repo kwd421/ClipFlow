@@ -1,4 +1,5 @@
 import http.client
+import glob
 import io
 import json
 import os
@@ -7,6 +8,7 @@ import html as html_lib
 import shutil
 import ssl
 import subprocess
+import struct
 import sys
 import tempfile
 import threading
@@ -29,6 +31,8 @@ USER_AGENT = (
 ACCEPT_LANGUAGE = "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"
 CHZZK_CLIP_RE = re.compile(r"https?://chzzk\.naver\.com/clips/([A-Za-z0-9_-]+)")
 CHZZK_VIDEO_RE = re.compile(r"https?://chzzk\.naver\.com/video/(\d+)")
+CHZZK_LIVE_RE = re.compile(r"https?://chzzk\.naver\.com/live/[0-9a-f]{32}", re.IGNORECASE)
+SOOP_OLD_LIVE_HOST_RE = re.compile(r"^https?://play\.(?:sooplive\.co\.kr|afreecatv\.com)/", re.IGNORECASE)
 SOOP_PLAYER_RE = re.compile(
     r"https?://(?:[\w-]+\.)?(?:sooplive|afreecatv)\.com/player/(\d+)",
     re.IGNORECASE,
@@ -379,6 +383,35 @@ def probe_video_resolution(path):
     if len(parts) < 2:
         return 0, 0
     return safe_int(parts[0]), safe_int(parts[1])
+
+
+def mp4_file_duration(path):
+    """Seconds from the top-level moov/mvhd box; ffprobe is not bundled with the app."""
+    try:
+        with open(path, "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            position = 0
+            while position + 8 <= size:
+                handle.seek(position)
+                box_size, box_type = struct.unpack(">I4s", handle.read(8))
+                if box_size == 1:
+                    box_size = struct.unpack(">Q", handle.read(8))[0]
+                if box_type == b"moov":
+                    moov = handle.read(min(box_size, 1024 * 1024))
+                    index = moov.find(b"mvhd")
+                    if index < 0:
+                        return 0
+                    if moov[index + 4] == 1:
+                        timescale, duration = struct.unpack(">IQ", moov[index + 24:index + 36])
+                    else:
+                        timescale, duration = struct.unpack(">II", moov[index + 16:index + 24])
+                    return duration // timescale if timescale else 0
+                if box_size < 8:
+                    return 0
+                position += box_size
+    except (OSError, struct.error):
+        return 0
+    return 0
 
 
 def ffmpeg_path_for_yt_dlp(ffmpeg_exe=None, cache_dir=None):
@@ -3507,7 +3540,8 @@ def download_multipart_hls_candidate(candidate, output_dir, on_event=None, platf
 
 
 def download_soop_candidate(page_url, candidate, output_dir, cookie_source="없음", on_event=None):
-    if not candidate_looks_soop(candidate, page_url):
+    # Lives go to yt-dlp, which keeps following the playlist; this path fetches a fixed VOD list.
+    if (candidate or {}).get("is_live") or not candidate_looks_soop(candidate, page_url):
         return None
     candidate = dict(candidate or {})
     if candidate.get("source") is None and page_url:
@@ -3916,11 +3950,12 @@ def candidates_from_info(info, output_ext=None):
             for candidate in candidates[candidate_start:]:
                 candidate["original_audio"] = True
                 candidate["format_selector"] += "[language_preference>=10]"
-        if video_info.get("is_live") and is_youtube_url(page_url):
+        if video_info.get("is_live"):
             for candidate in candidates[candidate_start:]:
                 candidate.update({
                     "is_live": True,
-                    "live_from_start": True,
+                    # Only YouTube keeps the whole live; CHZZK/SOOP lives record from now.
+                    "live_from_start": is_youtube_url(page_url),
                     "duration": 0,
                     "filesize": 0,
                     "filesize_approx": 0,
@@ -5559,10 +5594,12 @@ def analyze_url(
     if not str(url or "").strip():
         raise ValueError("URL is required.")
     url = str(url).strip()
+    # SOOP moved live pages to play.sooplive.com; yt-dlp's soop:live only matches the new host.
+    url = SOOP_OLD_LIVE_HOST_RE.sub("https://play.sooplive.com/", url)
     warnings = []
     uses_default_ydl_factory = ydl_factory is None
 
-    if is_chzzk_page_url(url):
+    if is_chzzk_page_url(url) and not CHZZK_LIVE_RE.match(url):
         chzzk = analyze_chzzk_clip(url, on_event=on_event, cookie_source=cookie_source)
         if chzzk:
             return chzzk
@@ -5777,6 +5814,12 @@ def analyze_url(
         "_download_infos": {} if is_youtube_url(webpage_url) else download_infos_from_info(info),
         "warnings": warnings,
     }
+    if isinstance(info, dict) and info.get("is_live"):
+        # Chzzk/SOOP keep one webpage_url per channel, so a watched channel needs a per-broadcast address.
+        if soop_live_target_url(webpage_url) and info.get("id"):
+            result["live_capture_url"] = f"{soop_live_target_url(webpage_url)}/{info['id']}"
+        elif chzzk_live_target_url(webpage_url) and info.get("timestamp"):
+            result["live_capture_url"] = f"{chzzk_live_target_url(webpage_url)}?broadcast={info['timestamp']}"
     emit_playlist_analysis_events(result, on_event=on_event)
     return result
 
@@ -6351,7 +6394,8 @@ def refresh_chzzk_candidate_media(candidate, page_url, cookie_source, on_event=N
 
 
 def download_chzzk_candidate(page_url, candidate, output_dir, cookie_source="없음", on_event=None):
-    if not candidate_looks_chzzk(candidate, page_url):
+    # Lives go to yt-dlp, which keeps following the playlist; this path fetches a fixed VOD list.
+    if (candidate or {}).get("is_live") or not candidate_looks_chzzk(candidate, page_url):
         return None
     candidate = refresh_chzzk_candidate_media(candidate, page_url, cookie_source, on_event=on_event)
     candidate = dict(candidate or {})
@@ -8612,6 +8656,34 @@ def is_instagram_live_target_url(url):
     return bool(url) and instagram_live_target_url(url) == str(url).strip()
 
 
+def chzzk_live_target_url(text):
+    """Chzzk channel address (chzzk.naver.com/<id> or /live/<id>) -> its live URL, else None."""
+    text = str(text or "").strip()
+    if not re.match(r"https?://", text):
+        text = f"https://{text}"
+    parsed = urllib.parse.urlparse(text)
+    if parsed.netloc.lower().removeprefix("www.").removeprefix("m.") != "chzzk.naver.com":
+        return None
+    match = re.match(r"/(?:live/)?([0-9a-f]{32})/?$", parsed.path, re.IGNORECASE)
+    return f"https://chzzk.naver.com/live/{match[1].lower()}" if match else None
+
+
+def soop_live_target_url(text):
+    """SOOP streamer address (play.sooplive.com/<bjid>, ch.sooplive.co.kr/<bjid>, .../station/<bjid>) -> its live URL, else None."""
+    text = str(text or "").strip()
+    if not re.match(r"https?://", text):
+        text = f"https://{text}"
+    parsed = urllib.parse.urlparse(text)
+    host = parsed.netloc.lower().removeprefix("www.")
+    if host in ("play.sooplive.com", "play.sooplive.co.kr", "play.afreecatv.com", "ch.sooplive.co.kr"):
+        match = re.match(r"/([A-Za-z0-9_]+)(?:/\d+)?/?$", parsed.path)
+    elif host in ("sooplive.co.kr", "sooplive.com"):
+        match = re.match(r"/station/([A-Za-z0-9_]+)/?$", parsed.path)
+    else:
+        return None
+    return f"https://play.sooplive.com/{match[1].lower()}" if match else None
+
+
 def is_live_watch_target_url(url):
     """URLs that keep waiting for the account's next live instead of naming one video."""
     return is_youtube_channel_live_url(url) or is_instagram_live_target_url(url)
@@ -8821,11 +8893,18 @@ def download_instagram_live(candidate, output_dir, cookie_source="없음", on_ev
     number, edge, idle = INSTAGRAM_LIVE_FIRST_SEGMENT, live_edge(), 0
     downloaded = 0
     started = safe_int(data.get("published_time")) or time.time()
+    retries = {}  # (rep, number) -> retries left; edge segments can 404 briefly, mostly audio
     with concurrent.futures.ThreadPoolExecutor(INSTAGRAM_LIVE_WORKERS) as pool:
         while True:
             if number >= edge - 1:
                 # At the live edge: wait for new segments, stop once Instagram says the broadcast is over.
                 time.sleep(2)
+                # Retry recent failures while the live runs; on 2026-12-04 they were gone by the end.
+                pending = list(retries)
+                for job, ok in zip(pending, pool.map(fetch_segment, pending)):
+                    retries[job] -= 1
+                    if ok or retries[job] <= 0:
+                        del retries[job]
                 new_edge = live_edge()
                 if new_edge > edge:
                     edge, idle = new_edge, 0
@@ -8839,7 +8918,10 @@ def download_instagram_live(candidate, output_dir, cookie_source="없음", on_ev
                     break
                 continue
             batch = list(range(number, min(number + INSTAGRAM_LIVE_WORKERS, edge - 1)))
-            list(pool.map(fetch_segment, [(rep, n) for n in batch for rep in reps]))
+            batch_jobs = [(rep, n) for n in batch for rep in reps]
+            for job, ok in zip(batch_jobs, pool.map(fetch_segment, batch_jobs)):
+                if not ok:
+                    retries[job] = 10
             number = batch[-1] + 1
             downloaded = sum(path.stat().st_size for path in work_dir.glob("*/*.m4v"))
             live = max(time.time() - started, 0)
@@ -8858,14 +8940,28 @@ def download_instagram_live(candidate, output_dir, cookie_source="없음", on_ev
         emit_event(on_event, "log", message=f"인스타 라이브: 서버에 없는 세그먼트 {missing}개는 건너뜁니다")
 
     emit_event(on_event, "progress", percent=100, phase="finishing", message="마무리 중")
+    mux_instagram_live_recording(work_dir, output_path)
+    emit_event(on_event, "progress", percent=100, message="100%")
+    emit_event(on_event, "file", path=str(output_path))
+    emit_event(on_event, "done", path=str(output_path))
+    return {"ok": True, "output_dir": str(output_dir), "output_path": str(output_path), "target_url": candidate.get("source")}
+
+
+def mux_instagram_live_recording(work_dir, output_path):
+    """Mux the segments saved under <output>.iglive into the output MP4, then drop the segments.
+
+    Also used when the app closes mid-recording and the user keeps what was recorded.
+    """
+    work_dir, output_path = Path(work_dir), Path(output_path)
     tracks = []
-    for rep in reps:
-        track = work_dir / f"{rep}.mp4"
+    # Video ("-v") first so the MP4 keeps video as stream 0.
+    for rep_dir in sorted((path for path in work_dir.iterdir() if path.is_dir()), key=lambda path: not path.name.endswith("-v")):
+        numbers = sorted(safe_int(path.stem) for path in rep_dir.glob("*.m4v") if path.stem.isdigit())
+        track = work_dir / f"{rep_dir.name}.mp4"
         with open(track, "wb") as handle:
-            handle.write((work_dir / rep / "init.m4v").read_bytes())
-            for n in range(INSTAGRAM_LIVE_FIRST_SEGMENT, final_edge + 1):
-                if segment_path(rep, n).exists():
-                    handle.write(segment_path(rep, n).read_bytes())
+            handle.write((rep_dir / "init.m4v").read_bytes())
+            for n in numbers:
+                handle.write((rep_dir / f"{n}.m4v").read_bytes())
         tracks.append(track)
     ffmpeg_exe = ffmpeg_path() or shutil.which("ffmpeg")
     if not ffmpeg_exe:
@@ -8878,10 +8974,6 @@ def download_instagram_live(candidate, output_dir, cookie_source="없음", on_ev
     )
     part_path.replace(output_path)
     shutil.rmtree(work_dir, ignore_errors=True)
-    emit_event(on_event, "progress", percent=100, message="100%")
-    emit_event(on_event, "file", path=str(output_path))
-    emit_event(on_event, "done", path=str(output_path))
-    return {"ok": True, "output_dir": str(output_dir), "output_path": str(output_path), "target_url": candidate.get("source")}
 
 
 def download_candidate(page_url, candidate, output_dir, cookie_source="없음", ydl_factory=None, on_event=None, proxy_url=None):
@@ -8965,6 +9057,10 @@ def download_candidate(page_url, candidate, output_dir, cookie_source="없음", 
                     ydl.download([target_url])
 
     emit_event(on_event, "status", message="Starting download")
+    capture_stop = None
+    if candidate.get("is_live") and not is_youtube_live_candidate(candidate):
+        capture_stop = threading.Event()
+        threading.Thread(target=report_live_capture_progress, args=(candidate, output_dir, on_event, capture_stop), daemon=True).start()
     try:
         run_ydl_download(options, candidate)
         emit_event(on_event, "progress", percent=100, message="100.0%")
@@ -9015,8 +9111,28 @@ def download_candidate(page_url, candidate, output_dir, cookie_source="없음", 
             )
             run_ydl_download(no_cookie_options, fallback_candidate)
             emit_event(on_event, "progress", percent=100, message="100.0%")
+    finally:
+        if capture_stop:
+            capture_stop.set()
     emit_event(on_event, "done", path=str(output_dir))
     return {"ok": True, "output_dir": str(output_dir), "target_url": target_url}
+
+
+def report_live_capture_progress(candidate, output_dir, on_event, stop):
+    # yt-dlp records non-YouTube HLS lives through ffmpeg, which sends no progress hooks; follow the .part file.
+    # Match this candidate's own name (see build_download_options): other lives may record into the same folder.
+    started = time.time()
+    pattern = f"{glob.escape(filename_stem_for_candidate(candidate))}.*.part"
+    while not stop.wait(2):
+        part = next(iter(Path(output_dir_for_candidate(candidate, output_dir)).glob(pattern)), None)
+        downloaded = part.stat().st_size if part else 0
+        clock = format_clock(time.time() - started)
+        # live_part_path: the MPEG-TS ffmpeg writes; the app keeps or deletes it if closed mid-recording.
+        emit_event(
+            on_event, "progress", percent=0, downloaded=downloaded, total=0, is_live=True, live_clock=clock,
+            live_part_path=str(part or ""),
+            message=f"라이브 녹화 · {clock} · {downloaded / (1024 * 1024):.2f} MiB",
+        )
 
 
 DOWNLOAD_WORKER_IDLE_SECONDS = 30.0

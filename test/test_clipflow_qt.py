@@ -2204,11 +2204,13 @@ print(window.size().width(), window.size().height())
 
 window.resize(670, 710)
 app.processEvents()
+window._quit_requested = True  # skip the tray/quit question
 window.close()
 app.processEvents()
 
 restored = ClipFlowWindow()
 print(restored.size().width(), restored.size().height())
+restored._quit_requested = True
 restored.close()
 '''
         result = run_qt_script(script)
@@ -2288,7 +2290,7 @@ cookie_top = window.cookie_combo.mapTo(window, QPoint(0, 0)).y()
 segment_top = segment_button.mapTo(window, QPoint(0, 0)).y()
 primary_top = window.primary_button.mapTo(window, QPoint(0, 0)).y()
 primary_right = window.primary_button.mapTo(window, QPoint(0, 0)).x() + window.primary_button.width()
-cookie_right = window.cookie_combo.mapTo(window, QPoint(0, 0)).x() + window.cookie_combo.width()
+options_right = window.live_targets_button.mapTo(window, QPoint(0, 0)).x() + window.live_targets_button.width()
 
 print(folder_box.height())
 print(window.cookie_combo.height())
@@ -2296,7 +2298,7 @@ print(window.folder_button.text())
 print(url_box.width() >= folder_box.width())
 print(abs(folder_top - cookie_top) <= 1)
 print(abs(segment_top - primary_top) <= 1)
-print(abs(primary_right - cookie_right) <= 1)
+print(abs(primary_right - options_right) <= 1)
 print(segment_button.text())
 print(segment_button.width())
 print(hasattr(window, "clip_range_panel"))
@@ -2838,6 +2840,7 @@ window = ClipFlowWindow()
 thread = QThread()
 thread.start()
 window.analysis_thread = thread
+window._quit_requested = True  # skip the tray/quit question
 window.close()
 print(window.analysis_thread is None)
 print(thread.parent() is None)

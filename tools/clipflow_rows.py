@@ -404,6 +404,11 @@ class DownloadRowWidget(QFrame):
         self.size_label.setAlignment(Qt.AlignCenter)
         size_layout.addWidget(self.size_label, 0, Qt.AlignVCenter)
         meta_layout.addWidget(self.size_widget)
+        # Fixed text widths keep the clock and download icons in the same column on every row.
+        for label, samples in ((self.info_label, ("00:00:00", "이미지 묶음")), (self.size_label, ("1023.9 MB", "unknown"))):
+            label.ensurePolished()
+            label.setFixedWidth(max(label.fontMetrics().horizontalAdvance(sample) for sample in samples))
+            label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         source_line.addWidget(self.meta_widget, 0, Qt.AlignBottom)
 
         item_area.addStretch(1)

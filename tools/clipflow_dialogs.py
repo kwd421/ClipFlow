@@ -242,6 +242,27 @@ class DeleteConfirmDialog(AppDialog):
         )
 
 
+class CloseWindowDialog(AppDialog):
+    """Asked when the window closes: result_choice is tray or quit, or tray, keep or delete while downloads run."""
+
+    def __init__(self, count, recording, parent=None):
+        if count:
+            kind = "라이브 녹화" if recording else "다운로드"
+            window_title, title_text = f"{kind} 중", f"{kind} 중인 항목이 {count}개 있습니다"
+            detail_text = "트레이로 내리면 앱이 계속 실행되며 녹화와 다운로드도 이어집니다. 종료하면 지금까지 받은 파일을 남기거나 삭제할 수 있습니다."
+        else:
+            window_title, title_text = "종료", "ClipFlow를 종료할까요?"
+            detail_text = "트레이로 내리면 앱이 계속 실행되며 등록한 라이브 타겟도 계속 감시합니다."
+        super().__init__(parent, window_title=window_title, title_text=title_text, detail_text=detail_text, minimum_width=460)
+        self.add_action("cancel", "취소", "SecondaryButton", reject=True, min_width=64)
+        if count:
+            self.add_action("delete", "삭제하고 종료", "SecondaryButton", min_width=96)
+            self.add_action("keep", "여기까지 남기고 종료", "SecondaryButton", min_width=136)
+        else:
+            self.add_action("quit", "종료", "SecondaryButton", min_width=72)
+        self.add_action("tray", "트레이로 내리기", "PrimaryPopupButton", default=True, min_width=112)
+
+
 class LiveTargetsDialog(AppDialog):
     """Edits the saved auto live targets; add/remove apply immediately through the callbacks."""
 
@@ -250,7 +271,7 @@ class LiveTargetsDialog(AppDialog):
             parent,
             window_title="자동 라이브 타겟",
             title_text="자동 라이브 타겟",
-            detail_text="등록한 YouTube 채널이나 Instagram 계정이 라이브를 시작하면 처음부터 자동으로 녹화합니다. 앱이 켜져 있어야 하며, Instagram은 로그인된 브라우저 쿠키가 필요합니다.",
+            detail_text="등록한 채널이 라이브를 시작하면 자동으로 녹화합니다. YouTube·Instagram은 처음부터, 치지직·SOOP은 감지한 시점부터 녹화합니다. 앱이 켜져 있어야 하며, Instagram은 로그인된 브라우저 쿠키가 필요합니다.",
             minimum_width=460,
         )
         self._add_target = add_target
@@ -259,7 +280,7 @@ class LiveTargetsDialog(AppDialog):
 
         input_row = QHBoxLayout()
         self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText("YouTube @아이디·채널 주소 또는 instagram.com/아이디")
+        self.url_input.setPlaceholderText("YouTube @아이디, instagram.com/아이디, 치지직·SOOP 채널 주소")
         self.url_input.returnPressed.connect(self._submit)
         add_button = OutlinedButton("추가")
         add_button.setObjectName("PrimaryPopupButton")
@@ -318,7 +339,7 @@ class LiveTargetsDialog(AppDialog):
     def _submit(self):
         url = self._add_target(self.url_input.text())
         if not url:
-            self.error_label.setText("YouTube 채널(예: youtube.com/@아이디)이나 Instagram 계정(예: instagram.com/아이디) 주소를 넣어 주세요.")
+            self.error_label.setText("YouTube 채널(youtube.com/@아이디), Instagram 계정(instagram.com/아이디), 치지직(chzzk.naver.com/채널ID)·SOOP(play.sooplive.com/아이디) 주소를 넣어 주세요.")
             self.error_label.show()
             self.adjustSize()
             return

@@ -1,4 +1,6 @@
 import os
+import shutil
+import subprocess
 import sys
 import time
 from collections import OrderedDict, deque
@@ -16,8 +18,10 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QPushButton,
     QScrollArea,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -35,7 +39,7 @@ try:
     from tools.clipflow_widgets import AppDialog, CleanComboBox, ClearingUrlInput, ComboPopup, OutlinedButton, PathDisplayInput, PrimaryActionButton, RoundedFrame, TimecodeInput
     from tools.clipflow_rows import build_quality_options
     from tools.clipflow_workers import AnalyzeWorker
-    from tools.clipflow_dialogs import DeleteConfirmDialog, LiveTargetsDialog
+    from tools.clipflow_dialogs import CloseWindowDialog, DeleteConfirmDialog, LiveTargetsDialog
     from tools.clipflow_playlist import PlaylistMixin
     from tools.clipflow_downloads import DownloadMixin
     from tools.clipflow_views import RenderMixin
@@ -55,7 +59,7 @@ except ImportError:
     from clipflow_widgets import AppDialog, CleanComboBox, ClearingUrlInput, ComboPopup, OutlinedButton, PathDisplayInput, PrimaryActionButton, RoundedFrame, TimecodeInput
     from clipflow_rows import build_quality_options
     from clipflow_workers import AnalyzeWorker
-    from clipflow_dialogs import DeleteConfirmDialog, LiveTargetsDialog
+    from clipflow_dialogs import CloseWindowDialog, DeleteConfirmDialog, LiveTargetsDialog
     from clipflow_playlist import PlaylistMixin
     from clipflow_downloads import DownloadMixin
     from clipflow_views import RenderMixin
@@ -396,9 +400,110 @@ class ClipFlowWindow(SettingsMixin, RenderMixin, ActionMixin, PlaylistMixin, Dow
         return WINDOW_DEFAULT_SIZE
 
     def closeEvent(self, event):
+        try:
+            from tools.clipflow_updater import update_shutdown_requested
+        except ImportError:
+            from clipflow_updater import update_shutdown_requested
+        rows = [item.get("row") for item in self.active_downloads if item.get("row")]
+        choice = None
+        # Quit from the tray menu skips the tray/quit question; running downloads still ask keep or delete.
+        quit_requested, self._quit_requested = getattr(self, "_quit_requested", False), False
+        if not update_shutdown_requested() and (rows or not quit_requested):
+            recording = any((self.selected_candidate_for_row_ref(row) or row.get("candidate") or {}).get("is_live") for row in rows)
+            dialog = CloseWindowDialog(len(rows), recording, self)
+            choice = dialog.result_choice if dialog.exec() == QDialog.Accepted else None
+            if choice == "tray":
+                self._hide_to_tray()
+            if choice not in ("keep", "delete", "quit"):
+                event.ignore()
+                return
+        # Failure handlers that fire while shutting down must not delete partial files; the choice below decides.
+        self._closing = True
         self.settings.setValue(WINDOW_SIZE_SETTING, self.size())
         self._shutdown_on_close()
+        for row in rows:
+            if choice == "keep":
+                self._keep_partial_download(row)
+            else:
+                self._delete_partial_download(row)
+        if getattr(self, "tray_icon", None):
+            self.tray_icon.hide()
         super().closeEvent(event)
+
+    def _hide_to_tray(self):
+        if not getattr(self, "tray_icon", None):
+            self.tray_icon = QSystemTrayIcon(create_app_icon(), self)
+            self.tray_icon.setToolTip(APP_NAME)
+            menu = QMenu(self)
+            menu.aboutToShow.connect(lambda: self._fill_tray_menu(menu))
+            self.tray_icon.setContextMenu(menu)
+            self.tray_icon.activated.connect(
+                lambda reason: self._show_from_tray() if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) else None
+            )
+        self.tray_icon.show()
+        self.hide()
+
+    def _fill_tray_menu(self, menu):
+        # Rebuilt on every open so the status lines show the current recordings and waiting targets.
+        menu.clear()
+        for item in self.active_downloads:
+            row = item.get("row")
+            if not row:
+                continue
+            candidate = self.selected_candidate_for_row_ref(row) or row.get("candidate") or {}
+            title = str(candidate.get("title") or row.get("title") or "")
+            title = title if len(title) <= 40 else title[:39] + "…"
+            status = row.get("last_progress_text") or ("라이브 녹화 중" if candidate.get("is_live") else "다운로드 중")
+            menu.addAction(f"{status} · {title}").setEnabled(False)
+        recording_targets = {
+            url for row in self.rows if self._row_is_live_watch(row)
+            and str(row.get("status_detail") or "").startswith("라이브 녹화 중")
+            for url in self._row_urls_for_match(row)
+        }
+        waiting = [url for url in self._live_targets() if url not in recording_targets]
+        if waiting:
+            menu.addAction(f"라이브 대기 중 · {len(waiting)}").setEnabled(False)
+        if not menu.isEmpty():
+            menu.addSeparator()
+        menu.addAction("열기", self._show_from_tray)
+        menu.addAction("종료", self._quit_from_tray)
+
+    def _show_from_tray(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _quit_from_tray(self):
+        self._show_from_tray()
+        self._quit_requested = True
+        self.close()
+        if not self.isVisible():
+            QApplication.quit()
+
+    def _keep_partial_download(self, row):
+        candidate = self.selected_candidate_for_row_ref(row) or row.get("candidate") or {}
+        output_path = engine.final_output_path_for_candidate(candidate, self._output_dir_for_row(row, candidate))
+        try:
+            if candidate.get("instagram_live_id") and output_path:
+                work_dir = output_path.with_name(output_path.name + ".iglive")
+                if work_dir.is_dir():
+                    engine.mux_instagram_live_recording(work_dir, output_path)
+            elif row.get("live_part_path") and Path(row["live_part_path"]).is_file():
+                # ffmpeg writes CHZZK/SOOP lives as MPEG-TS, which plays as-is once renamed.
+                part = Path(row["live_part_path"])
+                part.replace(part.with_name(part.name.removesuffix(".part")).with_suffix(".ts"))
+            # Other downloads keep their .part files, which yt-dlp resumes on the next download.
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+            self._append_event_message(f"받은 파일을 정리하지 못했습니다: {exc}")
+
+    def _delete_partial_download(self, row):
+        candidate = self.selected_candidate_for_row_ref(row) or row.get("candidate") or {}
+        self._cleanup_row_partial_files(row, candidate)
+        output_path = engine.final_output_path_for_candidate(candidate, self._output_dir_for_row(row, candidate))
+        if output_path:
+            shutil.rmtree(output_path.with_name(output_path.name + ".iglive"), ignore_errors=True)
+        if row.get("live_part_path"):
+            Path(row["live_part_path"]).unlink(missing_ok=True)
 
     def _detach_running_thread(self, thread, worker=None, wait_ms=1500):
         if thread is None:
@@ -691,6 +796,16 @@ class ClipFlowWindow(SettingsMixin, RenderMixin, ActionMixin, PlaylistMixin, Dow
         self._restore_cookie_source()
         self.cookie_combo.currentIndexChanged.connect(self._save_cookie_source)
 
+        self.live_targets_button = OutlinedButton("라이브 타겟")
+        self.live_targets_button.setObjectName("SecondaryButton")
+        self.live_targets_button.setFixedSize(88, TOP_FIELD_HEIGHT)
+        self.live_targets_button.setCursor(Qt.PointingHandCursor)
+        self.live_targets_button.setToolTip(
+            "등록한 YouTube 채널이나 Instagram 계정이 라이브를 시작하면 처음부터 자동으로 녹화합니다.\n"
+            "앱이 켜져 있어야 하며, 앱을 켜면 자동으로 감시를 다시 시작합니다."
+        )
+        self.live_targets_button.clicked.connect(self._open_live_targets_dialog)
+
         url_row = QHBoxLayout()
         url_row.setContentsMargins(0, 0, 0, 0)
         url_row.setSpacing(10)
@@ -704,6 +819,7 @@ class ClipFlowWindow(SettingsMixin, RenderMixin, ActionMixin, PlaylistMixin, Dow
         options_row.addWidget(folder_field, 1)
         options_row.addWidget(self.folder_button)
         options_row.addWidget(self.cookie_combo)
+        options_row.addWidget(self.live_targets_button)
 
         layout.addLayout(url_row)
         layout.addLayout(options_row)
@@ -794,6 +910,14 @@ class ClipFlowWindow(SettingsMixin, RenderMixin, ActionMixin, PlaylistMixin, Dow
         self.preference_button.clicked.connect(self._toggle_preferences_popup)
         header.addWidget(self.select_toggle, 0, Qt.AlignVCenter)
         header.addWidget(self.select_actions, 0, Qt.AlignVCenter)
+        self.live_watch_button = QPushButton("")
+        self.live_watch_button.setObjectName("GhostButton")
+        self.live_watch_button.setFixedHeight(LIST_TOOL_HEIGHT)
+        self.live_watch_button.setCursor(Qt.PointingHandCursor)
+        self.live_watch_button.setToolTip("라이브 타겟 설정")
+        self.live_watch_button.clicked.connect(self._open_live_targets_dialog)
+        self.live_watch_button.hide()
+        header.addWidget(self.live_watch_button, 0, Qt.AlignVCenter)
         header.addStretch(1)
         header.addWidget(self.search_input_frame, 0, Qt.AlignVCenter)
         header.addWidget(self.search_button, 0, Qt.AlignVCenter)
@@ -1782,7 +1906,8 @@ class ClipFlowWindow(SettingsMixin, RenderMixin, ActionMixin, PlaylistMixin, Dow
         if self._analysis_discard_result:
             self._analysis_discard_result = False
             return
-        if engine.is_live_watch_target_url(self._analysis_url):
+        if engine.is_live_watch_target_url(self._analysis_url) or self._analysis_url in self._live_targets():
+            # Saved Chzzk/SOOP targets are ordinary live URLs, so only the saved list marks them as watchers.
             self._queue_channel_live_capture(analysis)
             return
         self.analysis = analysis
@@ -1826,7 +1951,7 @@ class ClipFlowWindow(SettingsMixin, RenderMixin, ActionMixin, PlaylistMixin, Dow
     def _queue_channel_live_capture(self, analysis):
         # A watched channel keeps its waiting row; each new live it starts is captured as its own row.
         channel_url = self._analysis_url
-        video_url = str(analysis.get("webpage_url") or "").strip()
+        video_url = str(analysis.get("live_capture_url") or analysis.get("webpage_url") or "").strip()
         captured = self._channel_live_captures.setdefault(channel_url, set())
         if video_url and video_url not in captured:
             captured.add(video_url)
@@ -1848,12 +1973,30 @@ class ClipFlowWindow(SettingsMixin, RenderMixin, ActionMixin, PlaylistMixin, Dow
                     row["status_detail"] = row["progress_text"] = text
                     if row.get("widget"):
                         row["widget"].set_status()
+                    self._refresh_live_watch_button()
+
+    def _row_is_live_watch(self, row):
+        # Watch rows for saved live targets live in the list header, not as cards.
+        if not (row.get("_upcoming_live_wait") or self._is_analysis_loading_row(row)):
+            return False
+        return any(self._row_matches_url(row, url) for url in self._live_targets())
+
+    def _refresh_live_watch_button(self):
+        targets = self._live_targets()
+        recording = next(
+            (row.get("status_detail") for row in self.rows
+             if self._row_is_live_watch(row) and str(row.get("status_detail") or "").startswith("라이브 녹화 중")),
+            "",
+        )
+        self.live_watch_button.setText(recording or f"라이브 대기 중 · {len(targets)}")
+        self.live_watch_button.setVisible(bool(targets))
 
     def _open_live_targets_dialog(self):
         LiveTargetsDialog(self._live_targets(), self._add_live_target, self._remove_live_target, self).exec()
 
     def _add_live_target(self, text):
-        url = engine.youtube_channel_live_url(text) or engine.instagram_live_target_url(text)
+        url = (engine.youtube_channel_live_url(text) or engine.instagram_live_target_url(text)
+               or engine.chzzk_live_target_url(text) or engine.soop_live_target_url(text))
         if not url:
             return None
         targets = self._live_targets()
@@ -2172,6 +2315,8 @@ class ClipFlowWindow(SettingsMixin, RenderMixin, ActionMixin, PlaylistMixin, Dow
         return str(output_ext or DEFAULT_OUTPUT_EXT).lower()
 
     def _row_is_visible(self, row):
+        if self._row_is_live_watch(row):
+            return False
         if not self._row_matches_search(row):
             return False
         if not row.get("is_playlist_child"):
@@ -2279,9 +2424,13 @@ class ClipFlowWindow(SettingsMixin, RenderMixin, ActionMixin, PlaylistMixin, Dow
                 else:
                     widget.set_progress(percent, text)
             status_text = text or "다운로드 중"
+            if row:
+                row["last_progress_text"] = text  # read by the tray menu (_fill_tray_menu)
             if hasattr(self, "status_label") and self.status_label.text() != status_text:
                 self.status_label.setText(status_text)
             if row and event.get("is_live"):
+                if event.get("live_part_path"):
+                    row["live_part_path"] = event["live_part_path"]
                 self._show_live_capture_on_watch_row(row, event.get("live_clock"))
         elif event_type == "status" and self._event_is_finishing(event):
             text = self._finishing_progress_text(event)
@@ -2563,6 +2712,7 @@ def main():
 
     if os.environ.get("CLIPFLOW_QT_SMOKE") == "1":
         # Close the window like a real exit so startup work (saved live target watches) shuts down cleanly.
+        window._quit_requested = True  # automated quit: no tray/quit question
         QTimer.singleShot(0, lambda: (print("ClipFlow smoke launch OK"), window.close(), app.quit()))
 
     return app.exec()

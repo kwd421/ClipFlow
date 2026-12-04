@@ -86,6 +86,8 @@ class RenderMixin:
                 if not visible_rows:
                     self.empty_state.raise_()
             self._refresh_footer()
+            if hasattr(self, "_refresh_live_watch_button"):
+                self._refresh_live_watch_button()
             self._refresh_row_selection()
             self._refresh_primary_action()
             self._refresh_playlist_float_button()
